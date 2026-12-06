@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""vidlook —— 用百炼官方链路看视频（画面 / 画面+声音）。
+
+用法：
+  vidlook <视频路径或URL>                      默认：看画面（bl vision describe）
+  vidlook <视频路径> "你的问题"                同上，带问题
+  vidlook <视频路径> --hear "你的问题"         看画面+听声音（qwen3.8-omni-flash）
+  vidlook <视频路径> --see --model qwen4-max   指定看画面的模型
+  vidlook <视频路径> --range 30-60 --hear      只看第 30~60 秒
+  vidlook <视频路径> --json                    输出原始 JSON 元信息
+
+鉴权：读 ~/.dsh/.credentials.yaml 里的 CUSTOM_BAILIAN_API_KEY（或环境变量 DASHSCOPE_API_KEY）。
+缓存：同一文件+同一问题+同一模式，第二次不再计费。
+"""
+import argparse, base64, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
+
+CRED = os.path.expanduser("~/.dsh/.credentials.yaml")
+CACHE_DIR = os.path.expanduser("~/.cache/vidlook")
+BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+MAX_B64_MB = 9.0          # 官方：Base64 编码后须 <10MB
+HEAR_MODEL = "qwen3.8-omni-flash"
+SEE_MODEL = "qwen3-vl-plus"
+
+
+def api_key():
+    k = os.environ.get("DASHSCOPE_API_KEY")
+    if k:
+        return k.strip()
+    try:
+        import yaml
+        d = yaml.safe_load(open(CRED, encoding="utf-8"))
+        v = d["refs"]["CUSTOM_BAILIAN_API_KEY"]
+        return v.strip() if isinstance(v, str) else ""
+    except Exception as e:
+        sys.exit(f"读不到 API key：{e}")
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def probe(path):
+    r = run(["ffprobe", "-v", "error", "-show_entries", "format=duration,size",
+             "-show_entries", "stream=codec_type", "-of", "json", path])
+    try:
+        d = json.loads(r.stdout)
+    except Exception:
+        return None, None, []
+    dur = float(d.get("format", {}).get("duration") or 0)
+    kinds = [s.get("codec_type") for s in d.get("streams", [])]
+    return dur, os.path.getsize(path) if os.path.exists(path) else None, kinds
+
+
+def shrink(src, max_mb):
+    """压到 max_mb 以内，返回临时文件路径。"""
+    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
+    for crf, height in ((28, 480), (32, 360), (36, 240)):
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", src,
+             "-vf", f"scale=-2:{height}", "-c:v", "libx264", "-crf", str(crf),
+             "-preset", "veryfast", "-c:a", "aac", "-b:a", "48k", tmp])
+        if os.path.exists(tmp) and os.path.getsize(tmp) <= max_mb * 1024 * 1024:
+            return tmp
+    sys.exit("压缩失败：这个视频太大，先用 --range 切一段")
+
+
+def trim(src, rng):
+    a, _, b = rng.partition("-")
+    out = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
+    run(["ffmpeg", "-y", "-loglevel", "error", "-ss", a or "0",
+         "-to", b or a, "-i", src, "-c", "copy", out])
+    if not os.path.exists(out) or os.path.getsize(out) == 0:
+        run(["ffmpeg", "-y", "-loglevel", "error", "-ss", a or "0",
+             "-to", b or a, "-i", src, out])
+    return out
+
+
+def cache_path(path, mode, model, ask):
+    h = hashlib.sha256(f"{os.path.abspath(path)}|{os.path.getmtime(path)}|{mode}|{model}|{ask}"
+                       .encode()).hexdigest()[:16]
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    return os.path.join(CACHE_DIR, f"{h}.json")
+
+
+def ask_omni(path, question, fps=None):
+    raw = open(path, "rb").read()
+    path_to_use = path
+    if len(base64.b64encode(raw)) > MAX_B64_MB * 1024 * 1024:
+        path_to_use = shrink(path, MAX_B64_MB * 0.9)
+        raw = open(path_to_use, "rb").read()
+    b64 = base64.b64encode(raw).decode()
+    vurl = {"url": "data:video/mp4;base64," + b64}
+    if fps:
+        vurl["fps"] = float(fps)
+    body = {"model": HEAR_MODEL, "messages": [{"role": "user", "content": [
+        {"type": "video_url", "video_url": vurl},
+        {"type": "text", "text": question}]}], "max_tokens": 2000}
+    req = urllib.request.Request(BASE, data=json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + api_key(),
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        d = json.load(r)
+    return d["choices"][0]["message"].get("content") or "", d.get("usage", {})
+
+
+def ask_bl(path, question, model):
+    exe = shutil.which("bl") or "/usr/local/bin/bl"
+    if not os.path.exists(exe):
+        sys.exit("缺官方 CLI：先装 `npm i -g bailian-cli`（阿里云百炼官方命令行），"
+                 "或用 --hear 走 Omni（不需要 bl）")
+    cmd = [exe, "vision", "describe", "--video", path, "--prompt", question,
+           "--model", model, "--output", "json"]
+    env = dict(os.environ, DASHSCOPE_API_KEY=api_key())
+    r = run(cmd, env=env)
+    if r.returncode != 0:
+        sys.exit((r.stderr or r.stdout).strip()[-500:])
+    try:
+        d = json.loads(r.stdout)
+    except Exception:
+        print(r.stdout)
+        return "", {}
+    msg = (d.get("choices") or [{}])[0].get("message", {})
+    return msg.get("content") or "", d.get("usage", {})
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("video")
+    ap.add_argument("question", nargs="?", default="")
+    ap.add_argument("--see", action="store_true", help="只看画面（默认）")
+    ap.add_argument("--hear", action="store_true", help="看画面+听声音")
+    ap.add_argument("--model", default="")
+    ap.add_argument("--fps", type=float, default=None)
+    ap.add_argument("--range", dest="rng", default="")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--no-cache", action="store_true")
+    a = ap.parse_args()
+
+    src = a.video
+    is_url = re.match(r"^https?://", src)
+    if not is_url and not os.path.exists(src):
+        sys.exit(f"找不到文件：{src}")
+
+    mode = "hear" if a.hear else "see"
+    model = a.model or (HEAR_MODEL if mode == "hear" else SEE_MODEL)
+    if a.hear:
+        model = HEAR_MODEL
+
+    work = src
+    tmpfiles = []
+    if a.rng and not is_url:
+        work = trim(src, a.rng)
+        tmpfiles.append(work)
+
+    q = a.question or ("完整描述这段视频：画面内容、按时间顺序发生了什么；"
+                       "如果有人说话或音乐，把听到的话也写出来。" if mode == "hear"
+                       else "完整描述这段视频：画面内容，按时间顺序说明发生了什么。")
+
+    cp = None if is_url or a.no_cache else cache_path(work, mode, model, q)
+    if cp and os.path.exists(cp):
+        d = json.load(open(cp, encoding="utf-8"))
+        print(d["answer"])
+        print(f"\n[cache] {d['usage'].get('prompt_tokens','?')} tokens，未计费", file=sys.stderr)
+        return
+
+    t0 = time.time()
+    if is_url:
+        # 公网 URL 直接交给模型，不用下载
+        if mode == "hear":
+            body = {"model": HEAR_MODEL, "messages": [{"role": "user", "content": [
+                {"type": "video_url", "video_url": {"url": src}},
+                {"type": "text", "text": q}]}], "max_tokens": 2000}
+            req = urllib.request.Request(BASE, data=json.dumps(body).encode(),
+                                         headers={"Authorization": "Bearer " + api_key(),
+                                                  "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=600) as r:
+                d = json.load(r)
+            answer, usage = d["choices"][0]["message"].get("content") or "", d.get("usage", {})
+        else:
+            answer, usage = ask_bl(src, q, model)
+    elif mode == "hear":
+        answer, usage = ask_omni(work, q, a.fps)
+    else:
+        answer, usage = ask_bl(work, q, model)
+
+    el = time.time() - t0
+    if a.json:
+        print(json.dumps({"answer": answer, "usage": usage, "model": model,
+                          "elapsed_s": round(el, 1)}, ensure_ascii=False, indent=2))
+    else:
+        print(answer)
+        u = usage or {}
+        vt = (u.get("prompt_tokens_details") or {}).get("video_tokens")
+        at = (u.get("prompt_tokens_details") or {}).get("audio_tokens")
+        extra = f"，画面 {vt} tokens" + (f"，声音 {at} tokens" if at else "") if vt else ""
+        print(f"\n[{model} · {el:.1f}s · 共 {u.get('total_tokens','?')} tokens{extra}]",
+              file=sys.stderr)
+    if cp:
+        json.dump({"answer": answer, "usage": usage, "model": model},
+                  open(cp, "w", encoding="utf-8"), ensure_ascii=False)
+    for f in tmpfiles:
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

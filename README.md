@@ -65,22 +65,24 @@
 
 ## 六、进阶：命令行版（可选）
 
-同一个包里还有命令行工具 `bin/vidlook`，适合想在终端里批量处理的人：
+同一个仓库里还有命令行工具 `bin/vidlook`，适合想在终端里批量处理的人。它**依赖**阿里云官方 CLI（`npm i -g bailian-cli`）；插件版**不需要**，两者互不影响。
 
 ```sh
-./install.sh          # 会装官方 CLI(bl) + 命令行工具 + 插件
-vidlook 视频.mp4      # 看画面
-vidlook 视频.mp4 --hear
-vidlook 视频.mp4 --range 30-90
+npm i -g bailian-cli                      # 只需要一次
+mkdir -p ~/workspace/bin
+cp bin/vidlook ~/workspace/bin/ && chmod +x ~/workspace/bin/vidlook
+vidlook 视频.mp4                          # 看画面
+vidlook 视频.mp4 --hear                   # 看画面 + 听声音
+vidlook 视频.mp4 --range 30-90            # 只看 30~90 秒
 ```
 
-命令行版**依赖**阿里云官方 CLI（`npm i -g bailian-cli`）；插件版**不需要**，两者互不影响。
+鉴权与插件相同：自动读 `~/.dsh/.credentials.yaml` 里的 `CUSTOM_BAILIAN_API_KEY`。
 
 ## 七、常见问题
 
 - **面板提示「缺百炼 API Key」**：把 Key 写进 `~/.dsh/.credentials.yaml`，或先在 DSH 里配一个百炼模型渠道
 - **App 里找不到「看视频」**：装完插件后要重启一次引擎
-- **选不了大视频**：App 选择器单个文件上限 8MB，长视频请用命令行版
+- **视频很大/很长**：插件会自动压缩到 480p 以下；超过 4 分钟自动分段处理，不用你手动切
 - **超时**：一分钟以上的视频可能超过插件 58 秒等待上限，改用命令行或切段
 
 ## 八、隐私
