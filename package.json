@@ -1,0 +1,83 @@
+{
+  "name": "dsh-vidlook",
+  "version": "0.3.1",
+  "description": "看视频：在 DSH Go 里选手机相册/下载里的视频，用阿里云百炼的千问模型看画面、听台词（需自备百炼 API Key）",
+  "keywords": [
+    "dsh",
+    "dsh-go",
+    "dsh-go-plugin",
+    "video",
+    "qwen",
+    "bailian",
+    "dashscope",
+    "video-understanding"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "看视频",
+      "en": "Video look"
+    },
+    "icon": "video-file",
+    "capabilities": [
+      "files"
+    ],
+    "contributes": {
+      "composer.tools": [
+        {
+          "id": "open",
+          "label": {
+            "zh": "看视频",
+            "en": "Video"
+          },
+          "icon": "video-file",
+          "panel": "vidlook",
+          "requires": [
+            "files"
+          ]
+        }
+      ],
+      "panels": [
+        {
+          "id": "vidlook",
+          "title": {
+            "zh": "看视频",
+            "en": "Video"
+          },
+          "icon": "video-file",
+          "placement": [
+            "features",
+            "chat.panel",
+            "session.tab"
+          ],
+          "presentation": "sheet"
+        }
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hangf344/dsh-vidlook.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hangf344/dsh-vidlook/issues"
+  },
+  "homepage": "https://github.com/hangf344/dsh-vidlook#readme"
+}
